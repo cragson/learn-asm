@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <!-- Defense-in-depth: app uses no inline scripts/eval and loads everything same-origin from vendor/.
+       connect-src 'self' is the egress backstop (inherited by the same-origin CTF worker on Chrome/Firefox)
+       that complements the in-worker network neutering in src/ctf-pwn-worker.js. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; object-src 'none'; form-action 'none'; frame-ancestors 'none'" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>learn-asm — x86 / x86-64 / ARM / MIPS / PowerPC in your browser</title>
+  <meta name="description" content="Implement C++ functions in assembly and run/debug them safely, entirely in your browser." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">⚙</span> learn-asm
+      <span class="tag">made with ❤️ by cragson</span>
+    </div>
+    <div class="controls">
+      <label class="ctl">ISA
+        <select id="archSel"></select>
+      </label>
+      <label class="ctl">Engine
+        <select id="engineSel">
+          <option value="auto">Auto</option>
+          <option value="js">JS interpreter (sandboxed)</option>
+          <option value="wasm">WASM — Keystone + Unicorn</option>
+        </select>
+      </label>
+      <span id="engineStatus" class="status" title="Where your code executes">JS interpreter — sandboxed</span>
+      <button id="loadWasmBtn" class="ghost" title="Fetch the real Keystone/Unicorn/Capstone engines from a CDN">Load WASM engines</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <button id="lToggle" class="panel-toggle l" title="Collapse / expand the exercise list" aria-label="Toggle exercise list">‹</button>
+    <button id="rToggle" class="panel-toggle r" title="Collapse / expand the side panel" aria-label="Toggle side panel">›</button>
+    <!-- problem catalog -->
+    <aside class="sidebar">
+      <div class="sidebar-head">Exercises <span id="solvedCount" class="pill"></span></div>
+      <div class="sidebar-controls">
+        <button id="sortBtn" class="ghost tiny" title="Sort each group by difficulty">▲ Difficulty</button>
+        <button id="hideSolvedBtn" class="ghost tiny" title="Hide exercises you've already solved">Hide solved</button>
+        <button id="foldAllBtn" class="ghost tiny" title="Collapse or expand all groups">⊟ Collapse all</button>
+      </div>
+      <div id="problemList"></div>
+      <div class="sidebar-foot">
+        <div class="legend"><span class="dot solved"></span> solved &nbsp; <span class="dot"></span> unsolved</div>
+        <button id="resetProgress" class="ghost tiny">Reset progress</button>
+      </div>
+    </aside>
+
+    <!-- work area -->
+    <section class="workarea">
+      <!-- Review-before-load modal for an incoming shared solution. Every dynamic value is written via
+           textContent or the escaping highlighter — never raw innerHTML — and the source/ISA come from the
+           trusted local catalog (looked up by the validated id), not from the share payload. -->
+      <div class="share-modal-backdrop" id="shareModal" aria-hidden="true">
+        <div class="share-modal" role="dialog" aria-modal="true" aria-labelledby="shareModalTitle">
+          <div class="sm-head">
+            <span class="sm-icon">🔗</span>
+            <div class="sm-headtext">
+              <div class="sm-title" id="shareModalTitle">Someone shared a solution with you</div>
+              <div class="sm-sub" id="shareModalTarget"></div>
+            </div>
+          </div>
+          <div class="sm-warn">
+            ⚠ This code came from a link, <b>not from learn-asm</b> — it could be malicious. Read it below
+            before loading. <b>You alone are responsible for any code you choose to run.</b>
+          </div>
+          <pre class="sm-code" id="shareModalCode" tabindex="0" aria-label="shared source code (read-only)"></pre>
+          <div class="sm-foot">
+            <span class="sm-note">It will <b>not</b> run until you press Run yourself.</span>
+            <span class="sm-actions">
+              <button id="shareDiscard" class="ghost">Discard</button>
+              <button id="shareLoad" class="primary">Load into editor</button>
+            </span>
+          </div>
+        </div>
+      </div>
+      <div class="problem-panel">
+        <div class="problem-head">
+          <h2 id="probTitle">&nbsp;</h2>
+          <span id="probDiff" class="badge"></span>
+        </div>
+        <pre class="sig"><code id="probSig"></code></pre>
+        <p id="probDesc" class="desc"></p>
+        <div class="reveal-row">
+          <details class="reveal" id="cppReveal">
+            <summary id="cppSummary">C++ reference</summary>
+            <pre class="code-block code-cpp"><code id="cppCode"></code></pre>
+          </details>
+          <details class="reveal" id="hintsReveal">
+            <summary>Hints</summary>
+            <ul id="hintList" class="hints"></ul>
+          </details>
+          <details class="reveal" id="ccReveal">
+            <summary id="ccSummary">Calling convention</summary>
+            <div id="ccInfo" class="cc-info"></div>
+          </details>
+        </div>
+      </div>
+
+      <div class="editor-panel">
+        <div class="editor-toolbar">
+          <button id="runBtn" class="primary">▶ Run&nbsp;/&nbsp;Check</button>
+          <button id="stepBtn" title="Execute one instruction">⤵ Step</button>
+          <button id="contBtn" title="Run the selected test case to completion">⏩ Debug-run</button>
+          <button id="resetBtn" title="Reset the debugger to the start of the function">↺ Reset</button>
+          <button id="ctfResetBtn" title="Reboot the target binary — fresh memory &amp; session state">↺ Reset target</button>
+          <span class="spacer"></span>
+          <label class="ctl small">Debug case
+            <select id="caseSel"></select>
+          </label>
+          <button id="starterBtn" class="ghost" title="Load the starter skeleton">Starter</button>
+          <button id="solutionBtn" class="ghost" title="Reveal a reference solution">Solution</button>
+          <button id="shareBtn" class="ghost" title="Copy a shareable link to your current code">🔗 Share</button>
+        </div>
+        <div class="editor-wrap">
+          <div class="gutter-wrap"><div class="gutter" id="gutter">1</div></div>
+          <!-- single scroll container: textarea + highlight live in one sized box
+               and scroll together natively, so they can never drift apart -->
+          <div class="editor-viewport" id="editorViewport">
+            <div class="editor-sizer">
+              <pre class="hl-layer" aria-hidden="true"><code id="hlCode"></code></pre>
+              <textarea id="editor" spellcheck="false" autocomplete="off" autocapitalize="off"
+                wrap="off" placeholder="; write your assembly here"></textarea>
+            </div>
+          </div>
+        </div>
+        <div class="editor-foot">
+          <span id="cursorInfo" class="muted">Ln 1, Col 1</span>
+          <span id="execNote" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="results-panel" id="resultsPanel">
+        <div class="results-empty">Run your code to see test results.</div>
+      </div>
+    </section>
+
+    <!-- debugger -->
+    <aside class="debugger">
+      <!-- CTF mode: the right column becomes symbols + a live output log -->
+      <section class="dbg-section ctf-only cheat-launch">
+        <button id="cheatBtn" title="pwnlite API cheat sheet (Esc to close)">📖 Cheat sheet</button>
+      </section>
+      <section class="dbg-section ctf-only">
+        <h3>Symbols <span class="tagline">addresses for your exploit</span></h3>
+        <div id="ctfSyms" class="cc-info"></div>
+      </section>
+      <section class="dbg-section ctf-only ctf-log-sec">
+        <h3>Output log</h3>
+        <div id="ctfLog" class="ctf-log"><div class="results-empty">Run your exploit to see its output here.</div></div>
+      </section>
+
+      <section class="dbg-section">
+        <h3>Registers <span id="regEngineTag" class="tagline"></span></h3>
+        <div id="flagsRow" class="flags"></div>
+        <div id="regGrid" class="reg-grid"></div>
+        <div id="dbgState" class="dbg-state muted"></div>
+      </section>
+
+      <section class="dbg-section">
+        <h3>Stack</h3>
+        <div id="stackView" class="hexdump"></div>
+      </section>
+
+      <section class="dbg-section">
+        <h3>Memory <span class="tagline">data &amp; arguments</span></h3>
+        <div id="memView" class="hexdump"></div>
+      </section>
+
+      <section class="dbg-section">
+        <h3>Machine code <span id="codeEngineTag" class="tagline"></span></h3>
+        <div id="codeView" class="codeview"></div>
+      </section>
+
+      <section class="dbg-section">
+        <h3>Build &amp; compilation options</h3>
+        <div id="optsView" class="opts"></div>
+      </section>
+    </aside>
+
+    <!-- CTF API cheat sheet: slides over the right column; capabilities only, never answers -->
+    <aside class="cheat-panel" id="cheatPanel" aria-hidden="true">
+      <div class="cheat-head"><span>📖 pwnlite cheat sheet</span>
+        <button id="cheatClose" class="ghost tiny" title="Close (Esc)">✕</button></div>
+      <div class="cheat-body">
+        <p class="cheat-note">Everything you can call in the exploit editor. These are <b>tools</b> — the offsets, the
+          chain and the leak strategy are still yours to find.</p>
+
+        <section><h4>Setup</h4>
+          <div class="cs"><code>from pwn import *</code><em>already in the starter</em></div>
+          <div class="cs"><code>elf = ELF()</code><em>the target binary</em></div>
+        </section>
+
+        <section><h4>Bytes ↔ ints <span class="cs-sub">(little-endian)</span></h4>
+          <div class="cs"><code>p64(x)</code> <code>u64(b)</code><em>pack int→8 bytes / unpack back</em></div>
+          <div class="cs"><code>p32 p16 p8</code> · <code>u32</code><em>other widths</em></div>
+          <div class="cs"><code>flat(b"A"*8, p64(addr))</code><em>concatenate parts into one payload</em></div>
+          <div class="cs"><code>cyclic(120)</code> <code>cyclic_find(0x6161...)</code><em>make a pattern / find an offset in it</em></div>
+        </section>
+
+        <section><h4>Recon the binary</h4>
+          <div class="cs"><code>elf.sym.NAME</code><em>address of a function/global</em></div>
+          <div class="cs"><code>elf.symbols</code><em>dict of every symbol (also in the Symbols panel)</em></div>
+          <div class="cs"><code>disasm(addr, n)</code><em>disassemble n bytes, e.g. <code>disasm(elf.sym.vuln, 64)</code></em></div>
+          <div class="cs"><code>elf.read(addr, n)</code><em>raw bytes from the static image (flag region redacted)</em></div>
+          <div class="cs"><code>hexdump(data, addr)</code><em>pretty hex view of bytes</em></div>
+        </section>
+
+        <section><h4>Talk to the program</h4>
+          <div class="cs"><code>io = process()</code><em>start the target (<code>remote()</code> works too)</em></div>
+          <div class="cs"><code>io.send(data)</code> <code>io.sendline(data)</code><em>write to stdin</em></div>
+          <div class="cs"><code>io.recv(n)</code> <code>io.recvline()</code><em>read bytes / a line</em></div>
+          <div class="cs"><code>io.recvuntil(b"marker")</code><em>read up to (and incl.) a marker</em></div>
+          <div class="cs"><code>io.recvall()</code><em>read everything left (the flag lands here)</em></div>
+          <div class="cs cs-key"><b>How I/O works here:</b> each <code>send()</code> re-runs the (deterministic)
+            binary with your full accumulated input; the read cursor persists — so
+            <code>recvuntil → leak → compute → send</code> works exactly like a live session. The per-run
+            secret (canary / PIE base) is held fixed across those re-runs, so a leak stays valid.</div>
+        </section>
+
+        <section><h4>Kernel challenges only</h4>
+          <div class="cs"><code>k.syscall(num, a1, a2, a3)</code><em>call the driver's dispatch</em></div>
+          <div class="cs"><code>k.write(bytes)</code> <code>k.read(n)</code><em>fill / read your buffer (any length)</em></div>
+          <div class="cs"><code>k.ubuf</code><em>address of your userland buffer</em></div>
+          <div class="cs"><code>k.fire(num, …)</code><em>fire-and-forget syscall (no reply) — batch many into one run</em></div>
+          <div class="cs"><code>k.syscall_faulted(num, a1, fault=b'…')</code><em>syscall that blocks for a fault handler; the bytes mutate your buffer mid-call</em></div>
+          <div class="cs"><code>k.recvall()</code><em>the flag lands here on success</em></div>
+        </section>
+
+        <section><h4>Output</h4>
+          <div class="cs"><code>print(x)</code><em>shows in the Output log</em></div>
+          <div class="cs"><code>log_info(x)</code> <code>log_success(x)</code><em>tidy <code>[*]</code> / <code>[+]</code> lines</em></div>
+          <div class="cs"><em>The flag is captured automatically once it appears in your output.</em></div>
+        </section>
+
+        <section><h4>Not available → do this instead</h4>
+          <div class="cs cs-na">No <code>ROP()</code> — build chains by hand:
+            <code>flat(p64(pop_rdi), p64(arg), p64(func))</code> (gadgets are in the Symbols panel).</div>
+          <div class="cs cs-na">No <code>asm()</code> / <code>shellcraft</code> / <code>context</code> / live <code>interactive()</code>
+            — use <code>recvall()</code> and the symbols you're given.</div>
+        </section>
+
+        <section><h4>Typical shape <span class="cs-sub">(you fill the blanks)</span></h4>
+<pre class="cs-snip">io = process()
+io.recvuntil(b"...")        # read up to a marker
+leak = u64(io.recv(8))      # bytes → int
+io.send(flat(b"A"*OFFSET, p64(leak + DELTA)))
+print(io.recvall())</pre>
+          <div class="cs"><em>OFFSET / DELTA / what-to-leak are the puzzle — that part's on you.</em></div>
+        </section>
+      </div>
+    </aside>
+  </main>
+
+  <!-- engine (load order matters: core first, backends, arches, content, UI) -->
+  <script src="src/core.js"></script>
+  <script src="src/runner.js"></script>
+  <script src="src/engine.js"></script>
+  <script src="src/highlight.js"></script>
+  <script src="src/arch/x64.js"></script>
+  <script src="src/arch/x86.js"></script>
+  <script src="src/arch/arm.js"></script>
+  <script src="src/arch/mips.js"></script>
+  <script src="src/arch/ppc.js"></script>
+  <script src="src/problems.js"></script>
+  <script src="src/solutions/x64.js"></script>
+  <script src="src/solutions/x86.js"></script>
+  <script src="src/solutions/arm.js"></script>
+  <script src="src/solutions/mips.js"></script>
+  <script src="src/solutions/ppc.js"></script>
+  <script src="src/wasm-backend.js"></script>
+  <script src="src/ctf-engine.js"></script>
+  <script src="src/app.js"></script>
+</body>
+</html>

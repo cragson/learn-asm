@@ -1,0 +1,12 @@
+{
+ "arch": "x86-64",
+ "base": 4198400,
+ "entry": 4198416,
+ "size": 150,
+ "relocs": 0,
+ "symbols": {
+  "win": 4198400,
+  "vuln": 4198416
+ },
+ "image": "w2ZmZmZmZi4PH4QAAAAAAEiF9n57ifCD4ANIg/4EcwQxyetISLn8////////f0ghzjHJZmZmZi4PH4QAAAAAAA+2FA+IVAzoD7ZUDwGIVAzpD7ZUDwKIVAzqD7ZUDwOIVAzrSIPBBEg5znXUSIXAdB9IjRQMSIPC6EgBzzHJZpAPtjQPQIg0Ckj/wUg5yHXwD7ZEJOjD"
+}

@@ -1,0 +1,15 @@
+{
+ "arch": "x86-64",
+ "base": 4198400,
+ "entry": 4198480,
+ "size": 141,
+ "relocs": 2,
+ "symbols": {
+  "_ZL4FLAG": 4198512,
+  "_ZL4sys3llll": 4198432,
+  "win": 4198400,
+  "vuln": 4198448,
+  "_start": 4198480
+ },
+ "image": "vwEAAAC+AQAAALpwEEAAuRwAAADrCmYuDx+EAAAAAABIifhIifdIidZIicoPBcOQSIPsGEiJ4rnIAAAAMf8x9ujb////SIPEGMNmDx9EAABQ6Nr///+/PAAAADH2MdIxyVjrvAAAAAAAAAAAAAAAAGZsYWd7cjM0bF9yM3QydzFuX3YxYV9yZWFkfQoA"
+}
